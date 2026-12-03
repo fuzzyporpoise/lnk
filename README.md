@@ -10,338 +10,360 @@
 
 **Lightweight git-native dotfiles management.**
 
-Track dotfiles across machines with one command. Lnk moves files into a Git repo (defaults to `~/.config/lnk`; override with `--repo` flag or `LNK_HOME` / `LNK_REPO`), symlinks them back, and stays out of your way. Setup multiple host/scopes in addition to a common scope to separate work and personal settings.
+lnk moves your dotfiles into a Git repository, symlinks them back to where they came from, and stays out of your way. Files can be shared across every machine, kept to a single machine profile (work, personal, laptop), or scoped to an individual project checkout without ever touching that project's own git history.
 
-## Quick Demo
+- [Install](#install)
+- [Quick start](#quick-start)
+- [How it works](#how-it-works)
+- [Usage](#usage)
+- [Project scope](#project-scope)
+- [Configuration](#configuration)
+- [Command reference](#command-reference)
+- [Repo format (v1 and v2)](#repo-format-v1-and-v2)
+- [Contributing](#contributing)
 
-```bash
-lnk init                                       # create a local repo
-lnk clone git@github.com:you/dotfiles.git      # clone a remote repo
-lnk create ~/.vimrc ~/.bashrc ~/.gitconfig     # create empty files and track them
-lnk create --dir ~/.config/awesome             # create empty directory and track it
-lnk add ~/.vimrc ~/.bashrc ~/.gitconfig        # track existing files
-lnk add --host work ~/.ssh/config              # per-machine config
-lnk push                                       # push to remote
-lnk update                                     # pull and restore symlinks
-```
+## Install
 
-## Getting Started
-
-### Install
+Use the install script:
 
 ```bash
 curl -sSL https://raw.githubusercontent.com/fuzzyporpoise/lnk/main/install.sh | bash
 ```
 
-Or grab a binary from [releases](https://github.com/fuzzyporpoise/lnk/releases), or build from source:
+Or download a binary from [releases](https://github.com/fuzzyporpoise/lnk/releases), or install with Go:
 
 ```bash
 go install go.fuzzyporpoise.dev/lnk/v2@latest
 ```
 
-*NOTE:*
+Homebrew is not supported yet.
 
-Installing with Homebrew is not yet supported.
+## Quick start
 
-### Quick Start
+### Start a new dotfiles repo
 
-1. **Initialize** on a new machine:
+```bash
+lnk init                                  # create ~/.config/lnk
+lnk add ~/.vimrc ~/.bashrc ~/.gitconfig   # move files into the repo and symlink them back
+lnk add --host work ~/.ssh/config         # keep a file in the "work" profile only
+cd ~/.config/lnk && git remote add origin git@github.com:you/dotfiles.git
+lnk push
+```
 
-   ```bash
-   lnk clone git@github.com:you/dotfiles.git --bootstrap
-   lnk update
-   lnk update --host $(hostname)
-   ```
+### Set up another machine
 
-   That's it. Bootstrap runs automatically (with flag), symlinks get restored, you're working.
+```bash
+lnk clone git@github.com:you/dotfiles.git --bootstrap   # clone and run bootstrap.sh
+lnk restore --host work                                 # symlink common + work files
+```
 
-2. **Add** dotfiles on your daily machine:
+### Day to day
 
-   ```bash
-   lnk add ~/.vimrc ~/.bashrc ~/.gitconfig
-   ```
-
-3. **Sync** changes:
-
-   ```bash
-   lnk push
-   ```
+```bash
+lnk add ~/.config/ghostty                 # track something new (committed automatically)
+lnk commit -m "tweak vim config"          # commit edits made to tracked files
+lnk push                                  # share it
+lnk update --host work                    # on other machines: pull and restore symlinks
+```
 
 ## How it works
 
-```bash
-Before: ~/.vimrc (regular file)
-After:  ~/.vimrc → ~/.config/lnk/.vimrc (symlink into git repo)
+```text
+Before: ~/.vimrc                (regular file)
+After:  ~/.vimrc -> ~/.config/lnk/common.lnk/.vimrc   (symlink into the git repo)
 ```
 
-Common files live at the repo root (v1) or under `common.lnk/` (v2). Host-specific files go in `<hostname>.lnk/` subdirectories. A plain text `.lnk` file tracks what's managed — one path per line, no special format.
+lnk organizes files into **scopes**:
 
-```bash
+| Scope | Stored under | Restored when |
+| --- | --- | --- |
+| Common | `common.lnk/` | Always |
+| Host | `<host>.lnk/` | You pass `--host <host>` |
+| Project | `projects/<project-id>/` | You run project commands, or `update`/`restore` inside a project (see [Project scope](#project-scope)) |
+
+A host is just a named profile (`work`, `personal`, `laptop`); it does not have to match the machine's hostname. Each common and host scope has a plain text index file at the repo root (`.lnk.common`, `.lnk.<host>`) listing tracked paths, one per line.
+
+```text
 ~/.config/lnk/
-├── .lnkrepo               # version marker (v2)
-├── .lnk.common            # tracked common files (v2)
-├── .lnk.work              # tracked work-specific files
-├── common.lnk/            # v2: common storage directory
+├── .lnkrepo               # repo format marker
+├── .lnk.common            # index of common files
+├── .lnk.work              # index of work-only files
+├── .lnkinclude            # optional global project patterns
+├── bootstrap.sh           # optional setup script
+├── common.lnk/
 │   ├── .vimrc
 │   └── .gitconfig
-└── work.lnk/              # host-specific storage
-    └── .ssh/config
+├── work.lnk/
+│   └── .ssh/config
+└── projects/
+    └── github.com/you/app/
+        └── .vscode/settings.json
 ```
 
-### Legacy Format
+A few behaviors apply everywhere:
+
+- **Automatic commits.** Commands that change the repo (`add`, `create`, `move`, `remove`, `forget`, `format`, `doctor --fix`, `init`, and the project commands) commit for you, authored as `Lnk User <lnk@localhost>` so machine-made changes are easy to spot. That identity is passed per commit and never written to git config, so `git commit` and `lnk commit` keep using your own identity. Nothing is pushed until you run `lnk push`.
+- **Backups on restore.** If `restore`, `update`, `doctor --fix`, or a project restore needs to place a symlink where a real file already exists, the file is renamed to `<path>.lnk-backup` first. Check for these after restoring onto a machine that already had configs.
+- **Directories are tracked as a unit.** `lnk add ~/.config/nvim` symlinks the whole directory.
+
+## Usage
+
+### Track files
 
 ```bash
-~/.config/lnk/
-├── .lnk                   # tracked common files (v1)
-├── .lnk.work              # tracked work-specific files          
-├── .vimrc                 # v1: common files and directories in repo root.
-├── .gitconfig
-├── .config/               
-│   └── ghostty
-└── work.lnk/              # host-specific storage
-    └── .ssh/config
-```
+lnk add ~/.vimrc ~/.bashrc                # track existing files or directories
+lnk add --host work ~/.ssh/config         # track in a host scope
 
-## Features
-
-### Create files and directories
-
-```bash
-lnk create ~/.vimrc ~/.bashrc             # create empty files and track them
-lnk create --dir ~/.config/awesome        # create empty directory and track it
+lnk create ~/.zshenv                      # create an empty file and track it
+lnk create --dir ~/.config/awesome        # create an empty directory and track it
 lnk create ~/.config/awesome/             # same as --dir (trailing slash)
-lnk create --host work ~/.ssh/config      # create and track in host scope
+
+lnk move ~/.ssh/config --to-common        # move a tracked path between scopes
+lnk move ~/.vimrc --to-host work
+
+lnk remove ~/.vimrc                       # stop managing; put the real file back
+lnk forget ~/.bashrc                      # stop managing; keep the copy in the repo
 ```
 
-All paths in one `create` invocation must be the same kind: either all files or all directories. Use `--dir` or a trailing slash to request directories.
+`create` arguments must all be the same kind (all files or all directories), and it refuses paths that already exist, live inside another git repo, or sit inside an already-managed directory. Directories get a `.lnkkeep` placeholder so git keeps them.
 
-### Add files
+`forget` removes the symlink and index entry but leaves the stored copy in the repo, which is useful for temporarily stopping management of a path.
+
+### Inspect
 
 ```bash
-lnk add ~/.vimrc ~/.bashrc                # multiple at once
-lnk add --host laptop ~/.ssh/config       # host-specific
+lnk list                                  # common files
+lnk list --host work                      # one host scope
+lnk list --all                            # every scope
+lnk status [--color]                      # git status of the repo ("Remote not set" if no remote)
+lnk diff [--color]                        # uncommitted changes
+lnk home                                  # print the resolved repo path
 ```
 
-### Move between scopes
-
-```bash
-lnk move ~/.ssh/config --to-common        # move to common scope
-lnk move ~/.vimrc --to-host work          # move to host scope
-```
+`lnk list --all` marks each host scope `[active]` if at least one of its symlinks exists on this machine, or `[not installed]` otherwise.
 
 ### Sync
 
 ```bash
-lnk status                                # full git status output
-lnk status --color                        # colorized git status
-lnk diff                                  # uncommitted changes
-lnk diff --color                          # colorized diff
-lnk commit -m "updated vim config"        # stage and commit - not needed after `lnk add`
-lnk commit                                # commit with default message - not needed after `lnk add`
 lnk push                                  # push existing commits
-lnk pull                                  # pull repo changes
-lnk restore                               # restore symlinks (no pull)
-lnk update                                # pull + restore symlinks
-lnk update --host work                    # include host-specific files
-lnk restore --dry-run                     # preview what would be restored
+lnk pull                                  # pull repo changes only
+lnk restore [--host work] [--dry-run]     # recreate symlinks without pulling
+lnk update [--host work]                  # pull, then restore
+lnk commit [-m "message"]                 # commit edits to tracked files
 ```
 
-`status` shows the full `git status` output. If no remote is configured, it prints `Remote not set` at the top. Use `--color` to enable colorized output (default is plain text).
+Tracking commands commit on their own, but editing a tracked file (say, `~/.vimrc`) writes straight through the symlink into the repo and leaves it dirty. Run `lnk commit` before `lnk push`, which refuses to push uncommitted changes.
 
-Automatic commits (`lnk add`, `create`, `remove`, `forget`, `move`, `doctor`, `init`, `format`, and project `push`/`sync`/`untrack`/`remove`) are authored as `Lnk User <lnk@localhost>`, so machine-made changes are easy to tell apart from yours. That identity is applied to the commit itself and is never written to git config, so your `git commit` and `lnk commit` keep using your own ambient identity. In an environment with no git identity configured at all, an automatic commit still succeeds by falling back to the lnk identity.
+### Bootstrap
 
-### Remove
+Put a `bootstrap.sh` at the repo root to install packages or do other one-time setup.
 
 ```bash
-lnk remove ~/.vimrc                       # stop managing, restore file locally
-lnk forget ~/.bashrc                      # stop tracking, keep stored repo copy
+lnk clone <url> --bootstrap               # run bootstrap.sh right after cloning
+lnk bootstrap                             # run it manually
 ```
-
-`remove` restores the file to its original location and removes it from the repo. `forget` keeps the stored copy in the repo but removes the symlink and tracking entry — useful for temporarily stopping management of a path.
-
-### List
-
-```bash
-lnk list                                  # common files
-lnk list --host work                      # host-specific
-lnk list --all                            # all scopes
-```
-
-When listing all scopes, host profiles show `[active]` if at least one managed symlink exists on the current machine, or `[not installed]` otherwise. Common scope is always active.
 
 ### Health checks
 
 ```bash
-lnk doctor                                # audit repo and profile health
+lnk doctor                                # audit common scope (plus --host H)
+lnk doctor --all                          # audit every scope
 lnk doctor --fix                          # apply safe automatic fixes
-lnk doctor --fix --prune-empty            # also remove empty host scopes and project storage
-lnk doctor --all                          # check all scopes
+lnk doctor --fix --prune-empty            # also delete empty host scopes and project storage
 ```
 
-`lnk doctor` checks project scope as well as host/common scope: it reports orphaned project storage, broken project symlinks, and missing project checkouts using the machine-local project registry. Project issues are listed with severity and a suggested fix.
+`doctor` reports broken symlinks, invalid index entries, paths claimed by more than one scope, tracked paths that ended up inside another git repo, a missing repo marker, empty scopes, and project scope problems (orphaned storage, broken project symlinks, missing checkouts). Project findings include a suggested fix rather than being repaired automatically.
 
-`lnk doctor` also reports a **legacy commit identity**: older lnk versions wrote `user.name`/`user.email` into the repo's local `.git/config`, which permanently shadowed your own git identity for `git commit` and `lnk commit`. When the local config still holds exactly `Lnk User <lnk@localhost>`, doctor flags it, and `lnk doctor --fix` removes it so your commits use your real (global or direnv-provided) identity again. Current lnk versions never write that config, so only repos touched by an older version are affected.
+It also detects a **legacy commit identity**: older lnk versions wrote `Lnk User <lnk@localhost>` into the repo's `.git/config`, which overrides your real git identity. `lnk doctor --fix` removes it. Only that exact name and email pair is touched.
 
-When restoring symlinks, if a real file exists at the target location (not a symlink), it will be renamed to `<path>.lnk-backup` to preserve your data before the symlink is created. Check for `.lnk-backup` files after running `restore`, `update`, or `doctor` if you expect them. The git hook path (`lnk hooks run ...`) is collision-safe and does not create `.lnk-backup` files; it reports collisions to stderr and leaves the real file in place.
+### Git hooks
 
-### Format migration
+Opt-in hooks restore missing symlinks automatically after git operations.
 
 ```bash
-lnk format                                # show current repo format
-lnk format --v2                           # migrate to v2 format, i.e. common files under lnk.common
-lnk format --v1                           # migrate back to v1 format
+lnk hooks install                         # post-merge hook in the lnk repo
+lnk hooks install --project               # post-checkout hook in the current project repo
+lnk hooks uninstall [--project]
 ```
 
-v2 aggregates common dotfiles under `common.lnk/` for cleaner repo organization. New repos are initialized as v2 by default. After the format, run a `lnk doctor --fix` as all your common symlinks will be broken.
+The `post-merge` hook runs after a `git pull` in the lnk repo and recreates missing common-scope symlinks. The `post-checkout` hook runs after switching branches in a project repo and recreates missing project symlinks. Unlike `restore`, hooks never create `.lnk-backup` files: if a real file is in the way, the hook reports the collision and leaves the file alone.
 
-### Bootstrap
+Hook scripts call `lnk hooks run <hook-name>` using the lnk binary that was present at install time.
 
-Drop a `bootstrap.sh` in your dotfiles repo. Lnk runs it automatically on `lnk clone <url> --bootstrap`.
+## Project scope
+
+Project scope backs up project-local files you do not want committed upstream, such as `.vscode/settings.json`, `.crush/crush.json`, `AGENTS.md`, or a `.envrc`. The files live in your lnk repo and are symlinked into the project checkout.
+
+### Patterns
+
+Patterns live in a `.lnkinclude` file and use `.gitignore` syntax, except that a match means "include".
+
+- **Local patterns** live in the project root and apply to that project.
+- **Global patterns** live at the lnk repo root (`~/.config/lnk/.lnkinclude`) and apply to every project. Local patterns are evaluated after global ones, so a local `!pattern` can exclude a global match.
+
+### Workflow
 
 ```bash
-lnk clone <url>                           # clones repo locally, no bootstrap.sh
-lnk clone <url> --bootstrap               # runs bootstrap.sh after clone
-lnk bootstrap                             # run manually
-```
-
-### Project scope
-
-Track project-local configuration files without committing them to the project's own git repository. Useful for `.crush/crush.json`, `.vscode/settings.json`, repo-specific shell aliases, or any file you want backed up in your dotfiles repo but not pushed upstream.
-
-Project scope uses a `.lnkinclude` file inside the project root. Patterns follow `.gitignore` syntax, but a match means "include". Global patterns live in your lnk repo root (`.config/lnk/.lnkinclude`) and apply to every project; local patterns are project-specific and are evaluated after the global ones, so they can negate a global include with `!`.
-
-```bash
-# inside a git repository
+cd ~/code/app                             # any git repo
 lnk project init                          # create an empty .lnkinclude
-lnk project add .crush/**                 # track all files under .crush/
-lnk project add .vscode/settings.json     # track a single file
-lnk project list                          # show effective global + local patterns
-lnk project list --all                    # list stored projects and file counts
-lnk project push                          # move matches to lnk storage and symlink back
-lnk project sync                          # reconcile patterns, live files, and storage
-lnk project sync --all                    # reconcile every stored project
+lnk project add .vscode/settings.json     # add a pattern
+lnk project add '.crush/**'
+lnk project push                          # move matching files into lnk and symlink them back
+lnk push                                  # share them
+
+# on another machine
+cd ~/code/app
+lnk project pull                          # pull the lnk repo and restore this project's files
+```
+
+Global patterns:
+
+```bash
+lnk project add --global AGENTS.md        # include AGENTS.md in every project
+lnk project add '!AGENTS.md'              # but not in this one
+lnk project untrack --global AGENTS.md    # drop the global pattern
+```
+
+Quote patterns that start with `!` or contain globs so your shell does not expand them.
+
+### Maintenance
+
+```bash
+lnk project list                          # effective global + local patterns
+lnk project list --all                    # stored projects and file counts
+lnk project sync [--dry-run]              # reconcile patterns, live files, and storage
+lnk project sync --all                    # reconcile every known project
 lnk project sync --prune-deletions        # also drop storage for files deleted locally
-lnk project cache --scan ~/code           # discover local checkouts and update the project registry
-lnk project restore                       # recreate symlinks from storage
-lnk project restore --dry-run             # preview what would be restored
-lnk project pull                          # pull lnk repo and restore
-lnk project untrack .crush/**             # remove a local pattern and restore its files
-lnk project untrack --keep .crush/**      # remove a pattern but leave files managed
-lnk project remove                        # stop managing the project, restore all files
+lnk project restore [--dry-run]           # recreate symlinks from storage
+lnk project untrack '.crush/**'           # remove a pattern and put its files back
+lnk project untrack --keep '.crush/**'    # remove a pattern but leave files managed
+lnk project remove                        # stop managing the project and restore all files
 lnk project forget                        # stop managing the project, keep stored files
-
-# implicit detection in update/restore
-lnk update                                # also restores any detected project scope
-lnk restore                               # also restores any detected project scope
-lnk update --no-project                   # skip automatic project-scope detection
-lnk restore --no-project                  # skip automatic project-scope detection
-
-# global patterns (apply to every project)
-lnk project add --global AGENTS.md        # include AGENTS.md everywhere
-lnk project add '!AGENTS.md'              # then exclude it in one project
-lnk project untrack --global AGENTS.md    # remove the global pattern
+lnk project cache --scan ~/code           # find local checkouts for the project registry
 ```
 
-Matched files are stored under `projects/<normalized-origin>/<path>/` in your lnk repo (derived from the project's origin remote) and symlinked back into the project. Existing files at symlink locations are backed up to `<path>.lnk-backup` during restore, just like host/common scope restores. The normalized origin is also the project's identity in lnk, so untrack a project before changing its remote (see [Notes and edge cases](#notes-and-edge-cases)).
+All project commands act on the current directory's repo; pass `--dir <path>` to target another.
 
-Project checkouts are tracked in a machine-local registry at `$XDG_CACHE_HOME/lnk/registry.json`, falling back to `~/.cache/lnk/registry.json` and overridable with `LNK_REGISTRY`. The registry is updated automatically on `project push` and `project sync`, and is used by `project sync --all` and `lnk doctor` to find local projects without scanning `$HOME`. It lives outside the lnk repo so moving or renaming the repo does not orphan the mapping.
+### Automatic detection
 
-`lnk update` and `lnk restore` automatically detect project scope when they run inside a git repo that contains a `.lnkinclude` file. The project scope is restored alongside the common and host scopes, and a `(project scope: <id>)` message is printed to stderr. Use the global `--no-project` flag to skip automatic detection.
+`lnk update` and `lnk restore` also restore project scope when run inside a git repo that has a `.lnkinclude`, printing `(project scope: <id>)` to stderr. Pass `--no-project` to skip this.
 
-### Notes and edge cases
+### Things to know
 
-- **Global patterns are hand-managed** (or edited via `--global`): they apply to every project, so negate them per project with a local `!` pattern. Quote the `!` in your shell (`'!AGENTS.md'`) or zsh's history expansion will eat it before lnk sees it.
-- **Files are tracked individually**, not as directory symlinks. A `.todo/` pattern matches every file under it, so new files are picked up by the next `project push`/`project sync`. This differs from `lnk add`, which symlinks a whole directory as one unit.
-- **Files tracked by the project's own git are left alone.** If a match is committed upstream (a typical `AGENTS.md`), push/sync skip it with a warning to avoid replacing a committed file with a machine-local symlink; use `--force` to override.
-- **The lnk repo protects itself.** Project commands refuse to run inside the lnk repository (or any clone of it) to prevent storing it inside its own storage.
-- **Reconciliation is explicit for deletions.** `project sync` reports stored files whose live copies were deleted; they are only removed from storage with `--prune-deletions`.
-- **The project registry is machine-local.** It is maintained automatically by `project push` and `project sync`, lives at `$XDG_CACHE_HOME/lnk/registry.json` (falling back to `~/.cache/lnk/registry.json`; override with `LNK_REGISTRY`), and is never synced. Use `project cache --scan <dir>` to populate or repair it on a new machine or after moving checkouts.
-- **Project commits are scoped to `projects/`.** Automatic commits from `project push`, `project sync`, `project untrack`, and `project remove` stage and commit only the `projects/` tree, so unrelated changes pending elsewhere in the lnk repo (say, a hand-edited host-scope file) are neither committed nor mistaken for project changes.
-- **Project identity comes from `origin`.** Storage lives at `projects/<normalized-origin>/`, so switching remotes, renaming the repo, or moving a checkout that has no `origin` (its id is hashed from the local path) orphans the old storage directory. `project remove`, `project forget`, and `project sync` then report `no stored files for this project`, while the live symlinks still point at the old path and `lnk doctor` reports the leftovers as orphaned project storage. Untrack before changing the remote with `lnk project remove` (or `forget`); if the remote has already moved, point `origin` back at the old URL, run `lnk project remove`, then set the new URL and `lnk project push` to re-adopt.
+- **Identity comes from `origin`.** Storage lives at `projects/<normalized-origin>/` (for example `projects/github.com/you/app/`). Repos without an `origin` are identified by a hash of their local path. Changing the remote, renaming the repo, or moving an origin-less checkout orphans the old storage, so run `lnk project remove` (or `forget`) first and `lnk project push` afterwards. If the remote already changed, point `origin` back at the old URL, run `lnk project remove`, restore the new URL, and `lnk project push`.
+- **Files are tracked individually.** A `.todo/` pattern symlinks each file beneath it, not the directory, so new files are picked up on the next `project push` or `project sync`.
+- **Files committed in the project are left alone.** If a match is tracked by the project's own git, push and sync skip it with a warning; `--force` overrides.
+- **Deletions are explicit.** `project sync` reports stored files whose live copies were deleted, and only removes them with `--prune-deletions`.
+- **Commits stay in `projects/`.** Project commands stage and commit only the `projects/` tree, so unrelated edits elsewhere in the lnk repo are never swept in.
+- **The lnk repo protects itself.** Project commands refuse to run inside the lnk repo or any clone of it.
+- **The registry is machine-local.** lnk records where each project is checked out in `$XDG_CACHE_HOME/lnk/registry.json` (default `~/.cache/lnk/registry.json`). It is updated by `project push` and `project sync`, used by `project sync --all` and `doctor`, and never synced. On a new machine, or after moving checkouts, run `lnk project cache --scan <dir>` to rebuild it.
 
-### Hooks
+## Configuration
 
-Install opt-in git hooks so lnk restores symlinks automatically after git operations.
+### Repo location
 
-```bash
-lnk hooks install                             # post-merge hook in ~/.config/lnk
-lnk hooks install --project                   # post-checkout hook in current project repo
-lnk hooks uninstall                           # remove lnk's post-merge hook
-lnk hooks uninstall --project                 # remove lnk's post-checkout hook
-```
+The repo path is resolved in this order:
 
-The `post-merge` hook runs inside the lnk repo after a `git pull` and recreates any missing common-scope symlinks. The `post-checkout` hook runs inside a project repo after switching branches and recreates missing project-scope symlinks. Both hooks are collision-safe: if a real file occupies a symlink target, the hook reports the collision to stderr and leaves the file untouched (no `.lnk-backup`).
+1. `--repo <path>`
+2. `LNK_REPO`
+3. `LNK_HOME`
+4. `$XDG_CONFIG_HOME/lnk`
+5. `~/.config/lnk`
 
-Hooks are installed as shell scripts that delegate to `lnk hooks run <hook-name>`, so they always use the same lnk binary that was present at install time.
+### Environment variables
 
-## Man pages
+| Variable | Purpose |
+| --- | --- |
+| `LNK_REPO`, `LNK_HOME` | Override the repo location |
+| `LNK_REGISTRY` | Override the project registry file path |
+| `XDG_CONFIG_HOME` | Base directory for the default repo location |
+| `XDG_CACHE_HOME` | Base directory for the default project registry |
 
-Man pages are generated from the Cobra command tree and ship with release archives.
+### Global flags
 
-```bash
-make man                                  # generate pages in man/
-man man/lnk-project-push.1                # read a generated page
-```
+| Flag | Default | Purpose |
+| --- | --- | --- |
+| `--repo <path>` | `~/.config/lnk` | Path to the lnk repository |
+| `--no-project` | `false` | Skip automatic project scope detection in `update` and `restore` |
 
-## Commands
+## Command reference
+
+Run `lnk <command> --help` for full details, or see the man pages shipped with each release (`make man` generates them locally into `man/`).
 
 | Command | What it does |
 | --- | --- |
 | `init` | Create or adopt a local lnk repo |
 | `clone <url> [--bootstrap]` | Clone a remote lnk repo |
-| `add [--host H] <path...>` | Track files (move to repo + symlink) |
+| `home` | Print the resolved repo path |
+| `add [--host H] <path...>` | Track files (move into repo and symlink back) |
 | `create [--dir] [--host H] <path...>` | Create empty files or directories and track them |
 | `move <path> (--to-common \| --to-host H)` | Move a tracked path between scopes |
-| `remove [--host H] <path>` | Stop managing, restore file locally |
-| `forget [--host H] <path>` | Stop tracking, keep stored repo copy |
-| `list [--host H \| --all]` | Show tracked files by scope |
-| `status [--color]` | Show full git status output |
+| `remove [--host H] <path>` | Stop managing a path and restore it locally |
+| `forget [--host H] <path>` | Stop managing a path but keep the stored copy |
+| `list [--host H \| --all]` | List tracked paths by scope |
+| `status [--color]` | Show git status of the repo |
 | `diff [--color]` | Show uncommitted changes |
 | `commit [-m message]` | Stage all changes and commit |
 | `push` | Push existing commits |
 | `pull` | Pull repo changes |
-| `restore [--host H] [--dry-run] [--no-project]` | Restore symlinks without pulling (auto-detects project scope) |
-| `update [--host H] [--no-project]` | Pull and restore the effective profile (auto-detects project scope) |
-| `doctor [--host H \| --all] [--fix] [--prune-empty]` | Audit and fix repo health, including project scope |
-| `format [--v1 \| --v2]` | Migrate repo format |
-| `bootstrap` | Run bootstrap.sh explicitly |
-| `project init` | Activate project scope in the current git repo |
-| `project add <pattern...>` | Add patterns to the project's `.lnkinclude` |
-| `project list` | Show effective project patterns |
-| `project untrack [--keep] <pattern>` | Remove a pattern from the project's `.lnkinclude`, restoring its files unless `--keep` |
-| `project push [--force]` | Move matching project files to lnk storage |
+| `restore [--host H] [--dry-run]` | Recreate symlinks without pulling |
+| `update [--host H]` | Pull and recreate symlinks |
+| `doctor [--host H \| --all] [--fix] [--prune-empty]` | Audit and repair repo health |
+| `format [--v1 \| --v2]` | Show or migrate the repo format |
+| `bootstrap` | Run `bootstrap.sh` |
+| `project init` | Create `.lnkinclude` in the current repo |
+| `project add [--global] <pattern...>` | Add include patterns |
+| `project list [--all]` | Show effective patterns, or all stored projects |
+| `project untrack [--keep] [--global] <pattern>` | Remove a pattern and unmanage its files |
+| `project push [--force]` | Move matching files into lnk storage |
 | `project sync [--all] [--dry-run] [--prune-deletions] [--force]` | Reconcile patterns, live files, and storage |
-| `project cache --scan <dir>` | Discover local checkouts and update the project registry |
 | `project restore [--dry-run] [--force]` | Recreate project symlinks from storage |
-| `project pull [--force]` | Pull lnk repo and restore project symlinks |
-| `project remove` | Stop managing the project: restore all files and delete storage |
-| `project forget` | Stop managing the project but keep stored files |
+| `project pull [--force]` | Pull the lnk repo and restore project symlinks |
+| `project remove` | Stop managing the project, restore files, delete storage |
+| `project forget` | Stop managing the project, keep stored files |
+| `project cache --scan <dir>` | Discover local checkouts for the project registry |
 | `hooks install [--project]` | Install lnk's git hooks |
 | `hooks uninstall [--project]` | Remove lnk's git hooks |
-| `hooks run <hook-name> [args...]` | Entry point used by installed git hook scripts |
+| `hooks run <hook-name> [args...]` | Entry point used by installed hook scripts |
 
-## Global Options
+## Repo format (v1 and v2)
 
-Available with all commands:
+New repos use the v2 layout shown in [How it works](#how-it-works). Repos created by older versions (including [yarlson/lnk](https://github.com/yarlson/lnk)) may use v1, which stores common files directly in the repo root and indexes them in `.lnk`:
 
-| Option | Default | What it does |
-| --- | --- | --- |
-| `--repo <path>` | `~/.config/lnk` | Path to the lnk repository |
-| `--no-project` | `false` | Skip automatic project-scope detection |
+```text
+~/.config/lnk/
+├── .lnk                   # index of common files
+├── .lnk.work              # index of work-only files
+├── .vimrc                 # common files live in the repo root
+├── .gitconfig
+├── .config/
+│   └── ghostty
+└── work.lnk/
+    └── .ssh/config
+```
 
-## Acknowledgements
+Host scopes are identical in both formats. To check or change the format:
 
-This originally started off as a fork of [yarlson/lnk](https://github.com/yarlson/lnk) with a number of features that I wanted. It has since turned into a standalone version after I saw the plan to rewrite a v2 in Rust. I've cleaned up the legacy code and added some opinionated fixes along the way. This should™ be fully compatible with the original repos from yarlson's tool, but now stands alone. I can't guarantee backwards or cross compatibility going forward so use both at your own peril.
-
-The idea of a project scope was born out of seeing [claytercek/offstage](https://github.com/claytercek/offstage). It felt like a good extension of what was already built out here, but I wanted to streamline it and have it fit with the intent I've curated here, namely a targeted working snapshot of my different machine profiles.
+```bash
+lnk format                                # print the current format
+lnk format --v2                           # migrate to v2
+lnk format --v1                           # migrate back to v1
+lnk doctor --fix                          # required afterwards to repoint common symlinks
+```
 
 ## Contributing
 
 ```bash
 git clone https://github.com/fuzzyporpoise/lnk.git
 cd lnk
-make check    # fmt, vet, lint, test
+make check    # fmt, vet, lint, unit and integration tests
 ```
+
+## Acknowledgements
+
+lnk started as a fork of [yarlson/lnk](https://github.com/yarlson/lnk) to add features I wanted, and became a standalone project after the original announced a v2 rewrite in Rust. The legacy code has since been cleaned up, with some opinionated changes along the way. It should still work with repos created by yarlson's tool, but backwards and cross compatibility are not guaranteed going forward, so use both at your own risk.
+
+Project scope was inspired by [claytercek/offstage](https://github.com/claytercek/offstage). It felt like a natural extension of lnk, streamlined to fit the goal here: a targeted working snapshot of each of my machine profiles.
 
 ## Contributors
 
